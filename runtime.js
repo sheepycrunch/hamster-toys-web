@@ -1,5 +1,5 @@
 // Zero-UI Wasm Toy Runtime + Sample-Exact IMA-ADPCM (.hbank) WebAudio Player.
-import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=0ff169dd';
+import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=19c1cd00';
 
 const INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
 const STEP_TABLE = [
@@ -69,41 +69,76 @@ export function parseHbank(buffer) {
 }
 
 class ToyAudio {
-  constructor(bankMap) {
-    this.bankMap = bankMap;
+  constructor() {
+    this.bankMap = null;
     this.ctx = null;
     this.master = null;
     this.buffers = new Map();
-    this.loops = new Map();       // id -> { src, gainNode, wantGain, wantPitch }
-    this.pendingLoops = new Map(); // id -> { gain, pitch } before unlock
+    this.loops = new Map();        // id -> { src, gainNode }
+    this.pendingLoops = new Map(); // id -> { gain, pitch } before unlock or bank load
     this.activeSfx = new Set();
     this.unlocked = false;
+  }
+
+  loadBank(bankMap) {
+    this.bankMap = bankMap;
+    this._decodeBuffers();
+    if (this.unlocked) this._flushPendingLoops();
+  }
+
+  _decodeBuffers() {
+    if (!this.ctx || !this.bankMap || this.buffers.size > 0) return;
+    for (const [id, entry] of this.bankMap.entries()) {
+      const ab = this.ctx.createBuffer(entry.channels, entry.numSamples, entry.sampleRate);
+      for (let c = 0; c < entry.channels; c++) {
+        ab.copyToChannel(entry.pcm[c], c);
+      }
+      this.buffers.set(id, ab);
+    }
+  }
+
+  _flushPendingLoops() {
+    if (!this.unlocked || !this.ctx || this.buffers.size === 0) return;
+    for (const [id, cfg] of [...this.pendingLoops.entries()]) {
+      if (this.buffers.has(id)) {
+        this.pendingLoops.delete(id);
+        this.setLoop(id, cfg.gain, cfg.pitch);
+      }
+    }
   }
 
   ensureUnlocked() {
     if (!this.ctx) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
-      this.ctx = new AC();
+      try {
+        this.ctx = new AC();
+      } catch {
+        return;
+      }
       this.master = this.ctx.createGain();
       this.master.gain.value = 0.85;
       this.master.connect(this.ctx.destination);
-      for (const [id, entry] of this.bankMap.entries()) {
-        const ab = this.ctx.createBuffer(entry.channels, entry.numSamples, entry.sampleRate);
-        for (let c = 0; c < entry.channels; c++) {
-          ab.copyToChannel(entry.pcm[c], c);
+      this.ctx.addEventListener?.('statechange', () => {
+        if (this.ctx && this.ctx.state === 'running') {
+          this.unlocked = true;
+          this._decodeBuffers();
+          this._flushPendingLoops();
         }
-        this.buffers.set(id, ab);
-      }
+      });
     }
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+    this._decodeBuffers();
+    if (this.ctx.state === 'running') {
+      this.unlocked = true;
+      this._flushPendingLoops();
+    } else if (this.ctx.state === 'suspended') {
+      this.ctx.resume().then(() => {
+        if (this.ctx && this.ctx.state === 'running') {
+          this.unlocked = true;
+          this._flushPendingLoops();
+        }
+      }).catch(() => {});
     }
-    this.unlocked = true;
-    for (const [id, cfg] of this.pendingLoops.entries()) {
-      this.setLoop(id, cfg.gain, cfg.pitch);
-    }
-    this.pendingLoops.clear();
   }
 
   playSfx(id, gain, pitch, pan) {
@@ -130,7 +165,7 @@ class ToyAudio {
   }
 
   setLoop(id, gain, pitch) {
-    if (!this.unlocked || !this.ctx) {
+    if (!this.unlocked || !this.ctx || !this.buffers.has(id)) {
       this.pendingLoops.set(id, { gain, pitch });
       return;
     }
@@ -206,15 +241,30 @@ const KEY_MAP = {
 export async function bootToy({ wasmUrl, hbankUrl, pointerLock = false }) {
   const canvas = document.getElementById('screen');
   const presenter = createPresenter(canvas);
+  const audio = new ToyAudio();
+  // Try unlocking WebAudio immediately on page load so link-navigated pages
+  // start BGM without waiting for an extra click inside the canvas.
+  audio.ensureUnlocked();
 
-  const [wasmResp, bankResp] = await Promise.all([fetch(wasmUrl), fetch(hbankUrl)]);
+  // Fetch Wasm and audio bank in parallel, but boot Wasm immediately without
+  // blocking first render on the audio download/decode.
+  const bankPromise = fetch(hbankUrl)
+    .then((r) => {
+      if (!r.ok) throw new Error('Audio bank load failed: ' + r.status);
+      return r.arrayBuffer();
+    })
+    .then((buf) => {
+      audio.loadBank(parseHbank(buf));
+      audio.ensureUnlocked();
+    })
+    .catch((err) => console.error(err));
+
+  const wasmResp = await fetch(wasmUrl);
   if (!wasmResp.ok) throw new Error('Wasm load failed: ' + wasmResp.status);
-  if (!bankResp.ok) throw new Error('Audio bank load failed: ' + bankResp.status);
-
-  const [wasmBuf, bankBuf] = await Promise.all([wasmResp.arrayBuffer(), bankResp.arrayBuffer()]);
+  const wasmBuf = await wasmResp.arrayBuffer();
   const { instance } = await WebAssembly.instantiate(wasmBuf, {});
   const wasm = instance.exports;
-  const audio = new ToyAudio(parseHbank(bankBuf));
+  void bankPromise;
 
   const seed = ((Date.now() & 0xffff_ffff) ^ ((Math.random() * 0xffff_ffff) >>> 0)) >>> 0;
   wasm.init(seed || 1);
@@ -262,8 +312,15 @@ export async function bootToy({ wasmUrl, hbankUrl, pointerLock = false }) {
     }
   };
   window.addEventListener('pointermove', handleMove);
+  const unlockOnce = () => audio.ensureUnlocked();
+  window.addEventListener('pointerdown', unlockOnce, { passive: true });
+  window.addEventListener('touchstart', unlockOnce, { passive: true });
+  window.addEventListener('wheel', unlockOnce, { passive: true });
 
-  canvas.addEventListener('pointerdown', (e) => {
+  // Track mouse buttons via mousedown/mouseup because Pointer Events suppress
+  // pointerdown/pointerup for chorded presses (e.g. LMB fire while holding RMB ADS).
+  const heldButtons = new Set();
+  const pressButton = (btn, e) => {
     e.preventDefault();
     audio.ensureUnlocked();
     const wasLocked = document.pointerLockElement === canvas;
@@ -273,12 +330,25 @@ export async function bootToy({ wasmUrl, hbankUrl, pointerLock = false }) {
     const [nx, ny] = normPos(e);
     lastX = nx;
     lastY = ny;
-    // In pointer-lock mode, if first click just acquired lock, still fire on LMB/ADS on RMB cleanly!
-    wasm.on_pointer_down(e.button >>> 0, nx, ny);
-  });
+    if (!heldButtons.has(btn)) {
+      heldButtons.add(btn);
+      wasm.on_pointer_down(btn >>> 0, nx, ny);
+    }
+  };
+  const releaseButton = (btn) => {
+    if (heldButtons.delete(btn)) {
+      wasm.on_pointer_up(btn >>> 0);
+    }
+  };
 
+  canvas.addEventListener('mousedown', (e) => pressButton(e.button, e));
+  window.addEventListener('mouseup', (e) => releaseButton(e.button));
+  // Keep touch / pen support via pointer events without duplicating mouse events.
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse') pressButton(e.button, e);
+  });
   window.addEventListener('pointerup', (e) => {
-    wasm.on_pointer_up(e.button >>> 0);
+    if (e.pointerType !== 'mouse') releaseButton(e.button);
   });
 
   window.addEventListener('keydown', (e) => {
@@ -297,8 +367,7 @@ export async function bootToy({ wasmUrl, hbankUrl, pointerLock = false }) {
 
   window.addEventListener('blur', () => {
     for (let k = 1; k <= 8; k++) wasm.on_key(k, 0);
-    wasm.on_pointer_up(0);
-    wasm.on_pointer_up(2);
+    for (const btn of [...heldButtons]) releaseButton(btn);
   });
 
   let prev = performance.now();

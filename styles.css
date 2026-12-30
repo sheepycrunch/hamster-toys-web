@@ -1,0 +1,18 @@
+* { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #07080d;
+  display: grid;
+  place-items: center;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+#screen {
+  display: block;
+  outline: none;
+  touch-action: none;
+  image-rendering: pixelated;
+}

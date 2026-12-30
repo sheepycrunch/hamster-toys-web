@@ -1,0 +1,337 @@
+// Zero-UI Wasm Toy Runtime + Sample-Exact IMA-ADPCM (.hbank) WebAudio Player.
+import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=0ff169dd';
+
+const INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+const STEP_TABLE = [
+  7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+  50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
+  253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+  1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
+  3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487,
+  12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+
+export function decodeAdpcmChannel(bytes, offset, numSamples) {
+  const out = new Float32Array(numSamples);
+  if (numSamples === 0) return out;
+  const view = new DataView(bytes.buffer, bytes.byteOffset + offset, 4);
+  let pred = view.getInt16(0, true);
+  let index = bytes[offset + 2];
+  if (index > 88) index = 88;
+  out[0] = pred / 32768.0;
+  let pos = offset + 4;
+  let low = true;
+  for (let i = 1; i < numSamples; i++) {
+    const byte = bytes[pos];
+    const nibble = low ? (byte & 0x0f) : ((byte >> 4) & 0x0f);
+    if (!low) pos++;
+    low = !low;
+    const step = STEP_TABLE[index];
+    let delta = step >> 3;
+    if (nibble & 4) delta += step;
+    if (nibble & 2) delta += step >> 1;
+    if (nibble & 1) delta += step >> 2;
+    pred += (nibble & 8) ? -delta : delta;
+    if (pred > 32767) pred = 32767;
+    else if (pred < -32768) pred = -32768;
+    index += INDEX_TABLE[nibble];
+    if (index < 0) index = 0;
+    else if (index > 88) index = 88;
+    out[i] = pred / 32768.0;
+  }
+  return out;
+}
+
+export function parseHbank(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+  if (magic !== 'HBK1') throw new Error('Invalid HBK1 magic: ' + magic);
+  const count = view.getUint32(4, true);
+  const entries = new Map();
+  let dir = 8;
+  for (let i = 0; i < count; i++) {
+    const id = view.getUint32(dir, true);
+    const sampleRate = view.getUint32(dir + 4, true);
+    const channels = view.getUint32(dir + 8, true);
+    const numSamples = view.getUint32(dir + 12, true);
+    const dataOffset = view.getUint32(dir + 16, true);
+    const dataBytes = view.getUint32(dir + 20, true);
+    dir += 24;
+    const perChBytes = 4 + Math.ceil(Math.max(0, numSamples - 1) / 2);
+    const pcm = [];
+    for (let c = 0; c < channels; c++) {
+      pcm.push(decodeAdpcmChannel(bytes, dataOffset + c * perChBytes, numSamples));
+    }
+    entries.set(id, { id, sampleRate, channels, numSamples, pcm, dataBytes });
+  }
+  return entries;
+}
+
+class ToyAudio {
+  constructor(bankMap) {
+    this.bankMap = bankMap;
+    this.ctx = null;
+    this.master = null;
+    this.buffers = new Map();
+    this.loops = new Map();       // id -> { src, gainNode, wantGain, wantPitch }
+    this.pendingLoops = new Map(); // id -> { gain, pitch } before unlock
+    this.activeSfx = new Set();
+    this.unlocked = false;
+  }
+
+  ensureUnlocked() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.85;
+      this.master.connect(this.ctx.destination);
+      for (const [id, entry] of this.bankMap.entries()) {
+        const ab = this.ctx.createBuffer(entry.channels, entry.numSamples, entry.sampleRate);
+        for (let c = 0; c < entry.channels; c++) {
+          ab.copyToChannel(entry.pcm[c], c);
+        }
+        this.buffers.set(id, ab);
+      }
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+    this.unlocked = true;
+    for (const [id, cfg] of this.pendingLoops.entries()) {
+      this.setLoop(id, cfg.gain, cfg.pitch);
+    }
+    this.pendingLoops.clear();
+  }
+
+  playSfx(id, gain, pitch, pan) {
+    if (!this.unlocked || !this.ctx) return;
+    const buf = this.buffers.get(id);
+    if (!buf) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = Math.max(0.25, Math.min(3.0, pitch || 1.0));
+    const g = this.ctx.createGain();
+    g.gain.value = Math.max(0, Math.min(2.0, gain));
+    src.connect(g);
+    if (typeof this.ctx.createStereoPanner === 'function') {
+      const p = this.ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, pan || 0));
+      g.connect(p);
+      p.connect(this.master);
+    } else {
+      g.connect(this.master);
+    }
+    this.activeSfx.add(src);
+    src.onended = () => this.activeSfx.delete(src);
+    src.start();
+  }
+
+  setLoop(id, gain, pitch) {
+    if (!this.unlocked || !this.ctx) {
+      this.pendingLoops.set(id, { gain, pitch });
+      return;
+    }
+    let state = this.loops.get(id);
+    if (!state) {
+      const buf = this.buffers.get(id);
+      if (!buf) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      src.playbackRate.value = Math.max(0.25, Math.min(3.0, pitch || 1.0));
+      const g = this.ctx.createGain();
+      g.gain.value = Math.max(0, Math.min(2.0, gain));
+      src.connect(g);
+      g.connect(this.master);
+      src.start();
+      state = { src, gainNode: g };
+      this.loops.set(id, state);
+    } else {
+      const now = this.ctx.currentTime;
+      state.gainNode.gain.setTargetAtTime(Math.max(0, Math.min(2.0, gain)), now, 0.03);
+      state.src.playbackRate.setTargetAtTime(Math.max(0.25, Math.min(3.0, pitch || 1.0)), now, 0.03);
+    }
+  }
+
+  stopLoop(id) {
+    this.pendingLoops.delete(id);
+    const state = this.loops.get(id);
+    if (state) {
+      try { state.src.stop(); } catch {}
+      this.loops.delete(id);
+    }
+  }
+
+  stopAllSfx() {
+    for (const src of this.activeSfx) {
+      try { src.stop(); } catch {}
+    }
+    this.activeSfx.clear();
+  }
+
+  drain(wasm) {
+    const count = wasm.audio_cmd_count();
+    if (count <= 0) return;
+    const ptr = wasm.audio_cmd_ptr();
+    const cmds = new Float32Array(wasm.memory.buffer, ptr, count * 5);
+    for (let i = 0; i < count; i++) {
+      const off = i * 5;
+      const op = cmds[off] | 0;
+      const id = cmds[off + 1] | 0;
+      const gain = cmds[off + 2];
+      const pitch = cmds[off + 3];
+      const pan = cmds[off + 4];
+      if (op === 1) this.playSfx(id, gain, pitch, pan);
+      else if (op === 2) this.setLoop(id, gain, pitch);
+      else if (op === 3) this.stopLoop(id);
+      else if (op === 4) this.stopAllSfx();
+    }
+  }
+}
+
+const KEY_MAP = {
+  KeyW: 1, ArrowUp: 1,
+  KeyA: 2, ArrowLeft: 2,
+  KeyS: 3, ArrowDown: 3,
+  KeyD: 4, ArrowRight: 4,
+  ShiftLeft: 5, ShiftRight: 5,
+  KeyR: 6,
+  KeyT: 7,
+  Space: 8,
+};
+
+export async function bootToy({ wasmUrl, hbankUrl, pointerLock = false }) {
+  const canvas = document.getElementById('screen');
+  const presenter = createPresenter(canvas);
+
+  const [wasmResp, bankResp] = await Promise.all([fetch(wasmUrl), fetch(hbankUrl)]);
+  if (!wasmResp.ok) throw new Error('Wasm load failed: ' + wasmResp.status);
+  if (!bankResp.ok) throw new Error('Audio bank load failed: ' + bankResp.status);
+
+  const [wasmBuf, bankBuf] = await Promise.all([wasmResp.arrayBuffer(), bankResp.arrayBuffer()]);
+  const { instance } = await WebAssembly.instantiate(wasmBuf, {});
+  const wasm = instance.exports;
+  const audio = new ToyAudio(parseHbank(bankBuf));
+
+  const seed = ((Date.now() & 0xffff_ffff) ^ ((Math.random() * 0xffff_ffff) >>> 0)) >>> 0;
+  wasm.init(seed || 1);
+  audio.drain(wasm);
+  wasm.render();
+
+  const layoutCanvas = () => {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let cw = vw;
+    let ch = Math.floor(vw * 3 / 4);
+    if (ch > vh) {
+      ch = vh;
+      cw = Math.floor(vh * 4 / 3);
+    }
+    canvas.style.width = `${cw}px`;
+    canvas.style.height = `${ch}px`;
+    presenter.resize();
+  };
+  window.addEventListener('resize', layoutCanvas);
+  layoutCanvas();
+
+  let lastX = 0.5;
+  let lastY = 0.5;
+  const normPos = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const nx = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 0.5;
+    const ny = rect.height > 0 ? Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)) : 0.5;
+    return [nx, ny];
+  };
+
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  const handleMove = (e) => {
+    const locked = document.pointerLockElement === canvas;
+    if (locked) {
+      wasm.on_pointer_move(0.5, 0.5, e.movementX || 0, e.movementY || 0);
+    } else {
+      const [nx, ny] = normPos(e);
+      const dx = pointerLock ? (nx - lastX) * FB_WIDTH : (e.movementX || 0);
+      const dy = pointerLock ? (ny - lastY) * FB_HEIGHT : (e.movementY || 0);
+      lastX = nx;
+      lastY = ny;
+      wasm.on_pointer_move(nx, ny, dx, dy);
+    }
+  };
+  window.addEventListener('pointermove', handleMove);
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    audio.ensureUnlocked();
+    const wasLocked = document.pointerLockElement === canvas;
+    if (pointerLock && !wasLocked && canvas.requestPointerLock) {
+      try { canvas.requestPointerLock(); } catch {}
+    }
+    const [nx, ny] = normPos(e);
+    lastX = nx;
+    lastY = ny;
+    // In pointer-lock mode, if first click just acquired lock, still fire on LMB/ADS on RMB cleanly!
+    wasm.on_pointer_down(e.button >>> 0, nx, ny);
+  });
+
+  window.addEventListener('pointerup', (e) => {
+    wasm.on_pointer_up(e.button >>> 0);
+  });
+
+  window.addEventListener('keydown', (e) => {
+    audio.ensureUnlocked();
+    const code = KEY_MAP[e.code];
+    if (code) {
+      if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+      wasm.on_key(code, 1);
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    const code = KEY_MAP[e.code];
+    if (code) wasm.on_key(code, 0);
+  });
+
+  window.addEventListener('blur', () => {
+    for (let k = 1; k <= 8; k++) wasm.on_key(k, 0);
+    wasm.on_pointer_up(0);
+    wasm.on_pointer_up(2);
+  });
+
+  let prev = performance.now();
+  let acc = 0;
+  const STEP = 1000 / 60;
+
+  function frame(now) {
+    const dt = Math.min(100, Math.max(0, now - prev));
+    prev = now;
+    acc += dt;
+    let steps = 0;
+    while (acc >= STEP && steps < 4) {
+      wasm.tick(STEP);
+      audio.drain(wasm);
+      acc -= STEP;
+      steps++;
+    }
+    wasm.render();
+    const fbPtr = wasm.fb_ptr();
+    const bytes = new Uint8Array(wasm.memory.buffer, fbPtr, FB_WIDTH * FB_HEIGHT * 4);
+    presenter.presentBytes(bytes);
+
+    const hint = wasm.cursor_hint();
+    if (document.pointerLockElement === canvas) {
+      canvas.style.cursor = 'none';
+    } else if (hint === 1) {
+      canvas.style.cursor = 'pointer';
+    } else if (hint === 2) {
+      canvas.style.cursor = 'crosshair';
+    } else {
+      canvas.style.cursor = 'default';
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}

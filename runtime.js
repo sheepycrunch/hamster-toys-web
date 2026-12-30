@@ -1,5 +1,5 @@
 // Zero-UI Wasm Toy Runtime + Sample-Exact IMA-ADPCM (.hbank) WebAudio Player.
-import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=651521b8';
+import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=b2986f3f';
 
 const INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
 const STEP_TABLE = [
@@ -68,8 +68,124 @@ export function parseHbank(buffer) {
   return entries;
 }
 
+class HiddenYouTubeLoop {
+  constructor(videoId, baseVolume = 50) {
+    this.videoId = videoId;
+    this.baseVolume = Math.max(0, Math.min(100, baseVolume));
+    this.player = null;
+    this.ready = false;
+    this.desiredPlay = true;
+    this.desiredVolume = this.baseVolume;
+    this.started = false;
+    this._mount();
+  }
+
+  _mount() {
+    if (typeof document === 'undefined') return;
+    const host = document.createElement('div');
+    host.id = 'yt-bgm-host';
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText =
+      'position:fixed;left:-9999px;top:-9999px;width:200px;height:200px;opacity:0;pointer-events:none;overflow:hidden;';
+    const target = document.createElement('div');
+    host.appendChild(target);
+    document.body.appendChild(host);
+
+    const initPlayer = () => {
+      if (this.player || !window.YT?.Player) return;
+      const origin = location.protocol.startsWith('http') ? location.origin : undefined;
+      this.player = new window.YT.Player(target, {
+        width: '200',
+        height: '200',
+        videoId: this.videoId,
+        playerVars: {
+          autoplay: 1,
+          loop: 1,
+          playlist: this.videoId,
+          controls: 0,
+          disablekb: 1,
+          fs: 0,
+          iv_load_policy: 3,
+          modestbranding: 1,
+          playsinline: 1,
+          rel: 0,
+          ...(origin ? { origin } : {}),
+        },
+        events: {
+          onReady: (ev) => {
+            this.ready = true;
+            try {
+              ev.target.setVolume(this.desiredVolume);
+              ev.target.unMute();
+              if (this.desiredPlay) ev.target.playVideo();
+            } catch {}
+          },
+          onStateChange: (ev) => {
+            // Double-guarantee infinite looping when the embed hits ENDED (0).
+            if (ev.data === 0 && this.desiredPlay) {
+              try {
+                ev.target.seekTo(0, true);
+                ev.target.playVideo();
+              } catch {}
+            } else if (ev.data === 1) {
+              this.started = true;
+            }
+          },
+        },
+      });
+    };
+
+    if (window.YT?.Player) {
+      initPlayer();
+      return;
+    }
+    const prevReady = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      try { prevReady?.(); } catch {}
+      initPlayer();
+    };
+    if (!document.querySelector('script[src*="youtube.com/iframe_api"]')) {
+      const s = document.createElement('script');
+      s.src = 'https://www.youtube.com/iframe_api';
+      s.async = true;
+      document.head.appendChild(s);
+    }
+  }
+
+  unlock() {
+    if (!this.ready || !this.player || !this.desiredPlay) return;
+    try {
+      this.player.setVolume(this.desiredVolume);
+      this.player.unMute();
+      const st = this.player.getPlayerState?.();
+      if (st !== 1 && st !== 3) this.player.playVideo();
+    } catch {}
+  }
+
+  setDesired(playing, gain = 0.41) {
+    const nextVol = Math.max(0, Math.min(100, Math.round((gain / 0.41) * this.baseVolume)));
+    const changed = playing !== this.desiredPlay;
+    this.desiredPlay = playing;
+    this.desiredVolume = playing ? nextVol : this.desiredVolume;
+    if (!this.ready || !this.player) return;
+    try {
+      if (playing) {
+        this.player.setVolume(this.desiredVolume);
+        this.player.unMute();
+        const st = this.player.getPlayerState?.();
+        if (changed || (!this.started && st !== 1 && st !== 3)) {
+          this.player.playVideo();
+        }
+      } else if (changed) {
+        this.player.pauseVideo();
+      }
+    } catch {}
+  }
+}
+
 class ToyAudio {
-  constructor() {
+  constructor(ytMusic = null) {
+    this.ytMusic = ytMusic;
     this.bankMap = null;
     this.ctx = null;
     this.master = null;
@@ -108,6 +224,7 @@ class ToyAudio {
   }
 
   ensureUnlocked() {
+    this.ytMusic?.unlock();
     if (!this.ctx) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
@@ -165,6 +282,10 @@ class ToyAudio {
   }
 
   setLoop(id, gain, pitch) {
+    if (id === 0 && this.ytMusic) {
+      this.ytMusic.setDesired(gain > 0.001, gain);
+      return;
+    }
     if (!this.unlocked || !this.ctx || !this.buffers.has(id)) {
       this.pendingLoops.set(id, { gain, pitch });
       return;
@@ -192,6 +313,10 @@ class ToyAudio {
   }
 
   stopLoop(id) {
+    if (id === 0 && this.ytMusic) {
+      this.ytMusic.setDesired(false, 0);
+      return;
+    }
     this.pendingLoops.delete(id);
     const state = this.loops.get(id);
     if (state) {
@@ -239,10 +364,17 @@ const KEY_MAP = {
   KeyE: 9,
 };
 
-export async function bootToy({ wasmUrl, hbankUrl, pointerLock = false }) {
+export async function bootToy({
+  wasmUrl,
+  hbankUrl,
+  pointerLock = false,
+  youtubeMusicId = null,
+  youtubeVolume = 50,
+}) {
   const canvas = document.getElementById('screen');
   const presenter = createPresenter(canvas);
-  const audio = new ToyAudio();
+  const ytMusic = youtubeMusicId ? new HiddenYouTubeLoop(youtubeMusicId, youtubeVolume) : null;
+  const audio = new ToyAudio(ytMusic);
   // Try unlocking WebAudio immediately on page load so link-navigated pages
   // start BGM without waiting for an extra click inside the canvas.
   audio.ensureUnlocked();

@@ -1,5 +1,5 @@
 // Zero-UI Wasm Toy Runtime + Sample-Exact IMA-ADPCM (.hbank) WebAudio Player.
-import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=19c1cd00';
+import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=651521b8';
 
 const INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
 const STEP_TABLE = [
@@ -236,6 +236,7 @@ const KEY_MAP = {
   KeyR: 6,
   KeyT: 7,
   Space: 8,
+  KeyE: 9,
 };
 
 export async function bootToy({ wasmUrl, hbankUrl, pointerLock = false }) {
@@ -366,7 +367,7 @@ export async function bootToy({ wasmUrl, hbankUrl, pointerLock = false }) {
   });
 
   window.addEventListener('blur', () => {
-    for (let k = 1; k <= 8; k++) wasm.on_key(k, 0);
+    for (let k = 1; k <= 9; k++) wasm.on_key(k, 0);
     for (const btn of [...heldButtons]) releaseButton(btn);
   });
 

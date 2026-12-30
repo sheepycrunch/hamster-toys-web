@@ -1,5 +1,5 @@
 // Zero-UI Wasm Toy Runtime + Sample-Exact IMA-ADPCM (.hbank) WebAudio Player.
-import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=b2986f3f';
+import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=209dc417';
 
 const INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
 const STEP_TABLE = [
@@ -505,9 +505,12 @@ export async function bootToy({
 
   let prev = performance.now();
   let acc = 0;
+  let rafId = 0;
   const STEP = 1000 / 60;
 
   function frame(now) {
+    rafId = 0;
+    if (document.hidden) return;
     const dt = Math.min(100, Math.max(0, now - prev));
     prev = now;
     acc += dt;
@@ -533,7 +536,19 @@ export async function bootToy({
     } else {
       canvas.style.cursor = 'default';
     }
-    requestAnimationFrame(frame);
+    rafId = requestAnimationFrame(frame);
   }
-  requestAnimationFrame(frame);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    } else if (!rafId) {
+      prev = performance.now();
+      acc = 0;
+      rafId = requestAnimationFrame(frame);
+    }
+  });
+  if (!document.hidden) rafId = requestAnimationFrame(frame);
 }

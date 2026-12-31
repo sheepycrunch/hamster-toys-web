@@ -4,15 +4,146 @@ html, body {
   height: 100%;
   overflow: hidden;
   background: #07080d;
-  display: grid;
-  place-items: center;
   overscroll-behavior: none;
+  touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-text-size-adjust: 100%;
+}
+body, #view {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+body {
+  height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+           env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+#view {
+  grid-area: 1 / 1;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
 }
 #screen {
   display: block;
   outline: none;
   touch-action: none;
   image-rendering: pixelated;
+}
+
+/* Keep the control faces in the gutters. Unoccupied space is a look surface. */
+#controls, #aim-pad { display: none; }
+.touch-range {
+  --rail: clamp(86px, 15vw, 132px);
+  --gap: clamp(8px, 2.6vmin, 14px);
+}
+.touch-range #view { margin-inline: var(--rail); }
+.touch-range #controls {
+  display: grid;
+  grid-area: 1 / 1;
+  grid-template:
+    ".      . interact" clamp(46px, 15dvh, 64px)
+    "ads    . reload"   clamp(46px, 15dvh, 64px)
+    "breath . fire"     clamp(62px, 21dvh, 88px)
+    / var(--rail) 1fr var(--rail);
+  row-gap: var(--gap);
+  align-content: center;
+  pointer-events: none;
+}
+#controls button {
+  pointer-events: auto;
+  touch-action: none;
+  appearance: none;
+  -webkit-appearance: none;
+  margin-inline: clamp(4px, 1vw, 12px);
+  background: #1c2c2e;
+  border: 1px solid #536663;
+  border-radius: 7px;
+  box-shadow: inset 0 2px #ffffff12, inset 0 -4px #0004, 0 3px #0f161a;
+  color: #f9efd8;
+  font: bold clamp(13px, 4vmin, 16px)/1.1 Consolas, "Courier New", monospace;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+#controls button span {
+  display: block;
+  margin-top: 4px;
+  font: 500 clamp(11px, 3.1vmin, 13px)/1.2 "Malgun Gothic", sans-serif;
+  letter-spacing: -0.04em;
+  color: #b0c8c3;
+}
+#ads { grid-area: ads; }
+#breath { grid-area: breath; }
+#reload { grid-area: reload; }
+#interact { grid-area: interact; }
+#controls #fire {
+  grid-area: fire;
+  background: #85362f;
+  border-color: #cb6956;
+  color: #fff2d8;
+  font-size: clamp(19px, 5.6vmin, 24px);
+}
+#controls #fire span { color: #ffddc3; }
+#controls button.suggested {
+  background: #ffc45b;
+  border-color: #ffedb9;
+  color: #25190c;
+  box-shadow: inset 0 -4px #ba7329, 0 0 15px #ffc45b30;
+}
+#controls button.held, #controls [aria-pressed="true"], #controls #fire.held {
+  background: #a1efdb;
+  border-color: #defcf1;
+  box-shadow: inset 0 3px #0003;
+  color: #122223;
+  transform: translateY(2px);
+}
+#controls #fire.held { background: #ff9675; border-color: #ffc8a9; color: #381712; }
+#controls button:is(.suggested, .held, [aria-pressed="true"]) span,
+#controls #fire.held span { color: inherit; }
+
+@media (orientation: portrait) {
+  .touch-range { grid-template-rows: minmax(0, 1fr) auto; }
+  .touch-range #view { margin: 0; }
+  .touch-range #controls {
+    grid-area: 2 / 1;
+    grid-template:
+      "ads    interact fire" 1fr
+      "breath reload   fire" 1fr
+      / 1fr 1fr 1.05fr;
+    gap: var(--gap);
+    width: min(100%, 540px);
+    justify-self: center;
+    padding: var(--gap) 4% clamp(14px, 50dvh - 37.5vw - 110px, 20dvh);
+  }
+  #controls button {
+    min-height: clamp(52px, 8dvh, 68px);
+    margin: 0;
+  }
+}
+
+/* Leave room to steer without covering the target on a tall phone. */
+@media (max-aspect-ratio: 3/4) and (min-height: 500px) {
+  .touch-range #view { align-items: end; }
+  .touch-range #controls {
+    grid-template-rows: auto 1fr 1fr;
+    grid-template-areas: "pad pad pad" "ads interact fire" "breath reload fire";
+  }
+  #aim-pad {
+    grid-area: pad;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 18px;
+    height: clamp(40px, 8dvh, 80px);
+    color: #98a6a7;
+    font: 12px "Malgun Gothic", sans-serif;
+  }
+  #aim-pad::before, #aim-pad::after {
+    content: "";
+    width: 48px;
+    height: 18px;
+    background: radial-gradient(circle, #495355 1px, transparent 1.2px) center / 6px 6px;
+  }
 }

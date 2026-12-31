@@ -1,5 +1,5 @@
-// Zero-UI Wasm Toy Runtime + Sample-Exact IMA-ADPCM (.hbank) WebAudio Player.
-import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=209dc417';
+// Wasm toy runtime + sample-exact IMA-ADPCM (.hbank) WebAudio player.
+import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=bc3707bd';
 
 const INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
 const STEP_TABLE = [
@@ -76,7 +76,6 @@ class HiddenYouTubeLoop {
     this.ready = false;
     this.desiredPlay = true;
     this.desiredVolume = this.baseVolume;
-    this.started = false;
     this._mount();
   }
 
@@ -114,11 +113,9 @@ class HiddenYouTubeLoop {
         events: {
           onReady: (ev) => {
             this.ready = true;
-            try {
-              ev.target.setVolume(this.desiredVolume);
-              ev.target.unMute();
-              if (this.desiredPlay) ev.target.playVideo();
-            } catch {}
+            // The first gesture or even a hamster tap can precede iframe readiness.
+            if (this.desiredPlay) this.unlock();
+            else ev.target.pauseVideo();
           },
           onStateChange: (ev) => {
             // Double-guarantee infinite looping when the embed hits ENDED (0).
@@ -127,8 +124,9 @@ class HiddenYouTubeLoop {
                 ev.target.seekTo(0, true);
                 ev.target.playVideo();
               } catch {}
-            } else if (ev.data === 1) {
-              this.started = true;
+            } else if (ev.data === 1 && !this.desiredPlay) {
+              // A queued autoplay must not undo the attention pause.
+              ev.target.pauseVideo();
             }
           },
         },
@@ -164,22 +162,30 @@ class HiddenYouTubeLoop {
 
   setDesired(playing, gain = 0.41) {
     const nextVol = Math.max(0, Math.min(100, Math.round((gain / 0.41) * this.baseVolume)));
-    const changed = playing !== this.desiredPlay;
+    // Wasm publishes the complete loop state every tick. Only post changes to
+    // the iframe. Blocked autoplay is retried directly in a gesture handler.
+    if (playing === this.desiredPlay && (!playing || nextVol === this.desiredVolume)) return;
     this.desiredPlay = playing;
-    this.desiredVolume = playing ? nextVol : this.desiredVolume;
+    if (playing) this.desiredVolume = nextVol;
     if (!this.ready || !this.player) return;
     try {
       if (playing) {
         this.player.setVolume(this.desiredVolume);
         this.player.unMute();
-        const st = this.player.getPlayerState?.();
-        if (changed || (!this.started && st !== 1 && st !== 3)) {
-          this.player.playVideo();
-        }
-      } else if (changed) {
+        this.player.playVideo();
+      } else {
         this.player.pauseVideo();
       }
     } catch {}
+  }
+
+  currentTimeMs() {
+    if (!this.ready || !this.player || !this.desiredPlay) return null;
+    try {
+      if (this.player.getPlayerState?.() !== 1) return null;
+      const t = this.player.getCurrentTime?.();
+      return Number.isFinite(t) && t >= 0 ? t * 1000 : null;
+    } catch { return null; }
   }
 }
 
@@ -193,13 +199,15 @@ class ToyAudio {
     this.loops = new Map();        // id -> { src, gainNode }
     this.pendingLoops = new Map(); // id -> { gain, pitch } before unlock or bank load
     this.activeSfx = new Set();
+    this.pendingSfx = null;
+    this.interacted = false;
     this.unlocked = false;
   }
 
   loadBank(bankMap) {
     this.bankMap = bankMap;
     this._decodeBuffers();
-    if (this.unlocked) this._flushPendingLoops();
+    if (this.unlocked) this._flushPending();
   }
 
   _decodeBuffers() {
@@ -213,7 +221,7 @@ class ToyAudio {
     }
   }
 
-  _flushPendingLoops() {
+  _flushPending() {
     if (!this.unlocked || !this.ctx || this.buffers.size === 0) return;
     for (const [id, cfg] of [...this.pendingLoops.entries()]) {
       if (this.buffers.has(id)) {
@@ -221,10 +229,19 @@ class ToyAudio {
         this.setLoop(id, cfg.gain, cfg.pitch);
       }
     }
+    const pending = this.pendingSfx;
+    this.pendingSfx = null;
+    if (pending && performance.now() - pending.at < 300) {
+      for (const sound of pending.sounds) this.playSfx(...sound);
+    }
   }
 
-  ensureUnlocked() {
-    this.ytMusic?.unlock();
+  ensureUnlocked(gesture = false) {
+    if (gesture) this.interacted = true;
+    // Keep autoplay where the browser permits it. Where it requires a
+    // gesture, a touch pointerdown can still precede user activation.
+    const activated = navigator.userActivation?.hasBeenActive !== false;
+    if (activated) this.ytMusic?.unlock();
     if (!this.ctx) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
@@ -240,19 +257,19 @@ class ToyAudio {
         if (this.ctx && this.ctx.state === 'running') {
           this.unlocked = true;
           this._decodeBuffers();
-          this._flushPendingLoops();
+          this._flushPending();
         }
       });
     }
     this._decodeBuffers();
     if (this.ctx.state === 'running') {
       this.unlocked = true;
-      this._flushPendingLoops();
-    } else if (this.ctx.state === 'suspended') {
+      this._flushPending();
+    } else if (activated && (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) {
       this.ctx.resume().then(() => {
         if (this.ctx && this.ctx.state === 'running') {
           this.unlocked = true;
-          this._flushPendingLoops();
+          this._flushPending();
         }
       }).catch(() => {});
     }
@@ -326,6 +343,7 @@ class ToyAudio {
   }
 
   stopAllSfx() {
+    this.pendingSfx = null;
     for (const src of this.activeSfx) {
       try { src.stop(); } catch {}
     }
@@ -337,6 +355,7 @@ class ToyAudio {
     if (count <= 0) return;
     const ptr = wasm.audio_cmd_ptr();
     const cmds = new Float32Array(wasm.memory.buffer, ptr, count * 5);
+    let pending = null;
     for (let i = 0; i < count; i++) {
       const off = i * 5;
       const op = cmds[off] | 0;
@@ -344,8 +363,17 @@ class ToyAudio {
       const gain = cmds[off + 2];
       const pitch = cmds[off + 3];
       const pan = cmds[off + 4];
-      if (op === 1) this.playSfx(id, gain, pitch, pan);
-      else if (op === 2) this.setLoop(id, gain, pitch);
+      if (op === 1) {
+        if (this.unlocked && this.bankMap) {
+          this.playSfx(id, gain, pitch, pan);
+        } else if (this.interacted && this.ctx) {
+          // A first FIRE press can precede touchend. Keep only the last
+          // audible tick, so unlocking never replays an entire burst.
+          pending ??= { at: performance.now(), sounds: [] };
+          pending.sounds.push([id, gain, pitch, pan]);
+          this.pendingSfx = pending;
+        }
+      } else if (op === 2) this.setLoop(id, gain, pitch);
       else if (op === 3) this.stopLoop(id);
       else if (op === 4) this.stopAllSfx();
     }
@@ -364,6 +392,204 @@ const KEY_MAP = {
   KeyE: 9,
 };
 
+// A mouse, a key and several fingers may own the same Wasm action. Only
+// publish its two edges, even when owners lift in a different order.
+function createInput(wasm) {
+  const buttons = new Map();
+  const keys = new Map();
+  function edge(map, code, owner, down) {
+    if (down) {
+      if (!map.has(code)) map.set(code, new Set());
+      const owners = map.get(code);
+      const first = owners.size === 0;
+      owners.add(owner);
+      return first;
+    }
+    const owners = map.get(code);
+    if (!owners?.delete(owner) || owners.size) return false;
+    map.delete(code);
+    return true;
+  }
+  return {
+    button(code, owner, down, x = 0.5, y = 0.5) {
+      if (!edge(buttons, code, owner, down)) return;
+      if (down) wasm.on_pointer_down(code, x, y);
+      else wasm.on_pointer_up(code);
+    },
+    key(code, owner, down) {
+      if (edge(keys, code, owner, down)) wasm.on_key(code, Number(down));
+    },
+    clear() {
+      for (const code of buttons.keys()) wasm.on_pointer_up(code);
+      for (const code of keys.keys()) wasm.on_key(code, 0);
+      buttons.clear();
+      keys.clear();
+    },
+  };
+}
+
+const TAP_RADIUS = 9; // CSS pixels, independent of device pixel ratio
+const TAP_MS = 280;
+const TURN_GAIN = 1.6;
+
+function bindTouch(canvas, controls, wasm, input, cursor) {
+  const fingers = new Map();
+  const ads = controls?.querySelector('#ads');
+  const fire = controls?.querySelector('#fire');
+  const breath = controls?.querySelector('#breath');
+  const reload = controls?.querySelector('#reload');
+  const interact = controls?.querySelector('#interact');
+  let look = null;
+  let latched = false;
+  let prompt = 0;
+  let switchId = -2;
+  let reloading = false;
+  let recovering = false;
+
+  function latch(on) {
+    latched = on;
+    ads.setAttribute('aria-pressed', String(on));
+    input.button(2, 'ads', on);
+  }
+
+  function press(button, id, down) {
+    if (button === ads) {
+      if (down) latch(!latched);
+      return;
+    }
+    // BREATH also pulls up the sights, so two thumbs can steady and fire
+    // without first toggling ADS. Releasing it preserves an explicit latch.
+    if (button === fire) input.button(0, id, down);
+    if (button === breath) {
+      input.button(2, id, down);
+      input.key(KEY_MAP.ShiftLeft, id, down);
+    }
+    if (button === reload) input.key(KEY_MAP.KeyR, id, down);
+    if (button === interact) input.key(KEY_MAP.KeyE, id, down);
+    button.classList.toggle('held', down || [...fingers.values()].some(f => f.button === button));
+  }
+
+  window.addEventListener('pointerdown', e => {
+    const button = e.target.closest?.('#controls button');
+    if (e.pointerType !== 'touch' && !button) return;
+    e.preventDefault();
+    if (controls) document.body.classList.add('touch-range');
+    if (!button && look) {
+      look.tap = false; // a pinch or a second finger can never become a tap
+      return;
+    }
+    if (!controls && !e.isPrimary) return;
+    if (button === ads && [...fingers.values()].some(f => f.button === ads)) return;
+    if (button === fire && reloading) return;
+
+    const finger = {
+      button, x: e.clientX, y: e.clientY, start: e.timeStamp,
+      tap: !controls && e.target === canvas,
+      dragging: !!controls && !button,
+    };
+    fingers.set(e.pointerId, finger);
+    e.target.setPointerCapture(e.pointerId);
+    if (button) press(button, e.pointerId, true);
+    else look = finger;
+  });
+
+  function move(finger, e) {
+    // A FIRE drag can aim while the other thumb holds BREATH. A dedicated
+    // look finger always takes priority over drift on the trigger.
+    if (finger !== look && finger.button !== fire) return;
+    const dx = e.clientX - finger.x;
+    const dy = e.clientY - finger.y;
+    if (!dx && !dy) return;
+    if (!finger.dragging && Math.hypot(dx, dy) < TAP_RADIUS) return;
+    finger.tap = false;
+    finger.dragging = true;
+    finger.x = e.clientX;
+    finger.y = e.clientY;
+    if (look && finger !== look) return;
+    if (controls) {
+      const scale = TURN_GAIN * FB_WIDTH / Math.max(1, canvas.clientWidth);
+      wasm.on_pointer_move(0.5, 0.5, dx * scale, dy * scale);
+    } else {
+      // Integrate a virtual hover position. Lifting and re-gripping at a
+      // different spot should not jump the camera to the new fingertip.
+      cursor.x = Math.max(0, Math.min(1, cursor.x + dx / Math.max(1, canvas.clientWidth)));
+      cursor.y = Math.max(0, Math.min(1, cursor.y + dy / Math.max(1, canvas.clientHeight)));
+      wasm.on_pointer_move(cursor.x, cursor.y, 0, 0);
+    }
+  }
+
+  window.addEventListener('pointermove', e => {
+    const finger = fingers.get(e.pointerId);
+    if (!finger) return;
+    // A fast out-and-back drag may be coalesced into one event.
+    if (!finger.dragging) {
+      for (const sample of e.getCoalescedEvents?.() ?? []) move(finger, sample);
+    }
+    move(finger, e);
+  });
+
+  function finish(id, up) {
+    const finger = fingers.get(id);
+    if (!finger) return;
+    fingers.delete(id);
+    if (up) move(finger, up);
+    if (finger === look) look = null;
+    if (finger.button) {
+      press(finger.button, id, false);
+      if (!up && finger.button === ads) latch(false);
+    } else if (up && finger.tap && up.timeStamp - finger.start <= TAP_MS) {
+      const rect = canvas.getBoundingClientRect();
+      const x = (up.clientX - rect.left) / rect.width;
+      const y = (up.clientY - rect.top) / rect.height;
+      if (x < 0 || y < 0 || x > 1 || y > 1) return;
+      input.button(0, id, true, x, y);
+      input.button(0, id, false);
+      // Backrooms hit testing also moves the hover cursor. Preserve the view.
+      wasm.on_pointer_move(cursor.x, cursor.y, 0, 0);
+    }
+  }
+  window.addEventListener('pointerup', e => finish(e.pointerId, e));
+  window.addEventListener('pointercancel', e => finish(e.pointerId));
+  window.addEventListener('lostpointercapture', e => finish(e.pointerId));
+
+  function cancel() {
+    for (const id of fingers.keys()) finish(id);
+    if (latched) latch(false);
+  }
+
+  function update() {
+    if (!controls || !document.body.classList.contains('touch-range')) return;
+    // The range drops all inputs on a guard takedown, including latched ADS.
+    if ((latched || fingers.size) && wasm.debug_state(22)) cancel();
+    const loading = wasm.debug_state(15) > 0;
+    if (loading !== reloading) {
+      reloading = loading;
+      reload.querySelector('span').textContent = loading ? '장전 중' : '장전 · 회수';
+      // R clears the trigger in Wasm. A finger left on it cannot keep
+      // the button latched or swallow a fresh press after reloading.
+      if (loading) {
+        for (const [id, finger] of fingers) if (finger.button === fire) finish(id);
+      }
+    }
+    const tired = breath.classList.contains('held') && !wasm.debug_state(16);
+    if (tired !== recovering) {
+      recovering = tired;
+      breath.querySelector('span').textContent = tired ? '숨 고르기' : '숨 참기';
+    }
+    const next = wasm.debug_state(30);
+    const target = next === 2 ? wasm.debug_state(29) : -2;
+    if (next === prompt && target === switchId) return;
+    prompt = next;
+    switchId = target;
+    reload.classList.toggle('suggested', prompt === 1);
+    interact.classList.toggle('suggested', prompt === 2);
+    interact.querySelector('span').textContent =
+      target === -2 ? '벽 스위치' : target === -1 ? '새 용지' : `${target}m`;
+  }
+
+  return { cancel, update };
+}
+
 export async function bootToy({
   wasmUrl,
   hbankUrl,
@@ -372,12 +598,34 @@ export async function bootToy({
   youtubeVolume = 50,
 }) {
   const canvas = document.getElementById('screen');
+  const view = document.getElementById('view');
+  const controls = document.getElementById('controls');
+  if (controls && navigator.maxTouchPoints > 0) {
+    document.body.classList.add('touch-range');
+  }
   const presenter = createPresenter(canvas);
   const ytMusic = youtubeMusicId ? new HiddenYouTubeLoop(youtubeMusicId, youtubeVolume) : null;
   const audio = new ToyAudio(ytMusic);
   // Try unlocking WebAudio immediately on page load so link-navigated pages
   // start BGM without waiting for an extra click inside the canvas.
   audio.ensureUnlocked();
+
+  // Register before the first fetch. Some browsers activate media only on
+  // touchend, and the user may already have touched while Wasm was loading.
+  const unlock = () => audio.ensureUnlocked(true);
+  window.addEventListener('pointerdown', unlock, { passive: true });
+  window.addEventListener('touchend', unlock, { passive: true });
+  window.addEventListener('wheel', unlock, { passive: true });
+  window.addEventListener('touchstart', e => {
+    if (e.cancelable) e.preventDefault(); // suppress compatibility mouse clicks
+    unlock();
+  }, { passive: false });
+  window.addEventListener('gesturestart', e => e.preventDefault(), { passive: false });
+  window.addEventListener('contextmenu', e => {
+    if (e.target === canvas || e.pointerType === 'touch' || e.target.closest?.('#controls')) {
+      e.preventDefault();
+    }
+  });
 
   // Fetch Wasm and audio bank in parallel, but boot Wasm immediately without
   // blocking first render on the audio download/decode.
@@ -405,8 +653,11 @@ export async function bootToy({
   wasm.render();
 
   const layoutCanvas = () => {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
+    // A fractional grid track can round up in clientHeight, crossing the
+    // safe-area boundary on a squat viewport.
+    const bounds = view.getBoundingClientRect();
+    const vw = Math.floor(bounds.width);
+    const vh = Math.floor(bounds.height);
     let cw = vw;
     let ch = Math.floor(vw * 3 / 4);
     if (ch > vh) {
@@ -417,11 +668,13 @@ export async function bootToy({
     canvas.style.height = `${ch}px`;
     presenter.resize();
   };
-  window.addEventListener('resize', layoutCanvas);
+  new ResizeObserver(layoutCanvas).observe(view);
   layoutCanvas();
 
-  let lastX = 0.5;
-  let lastY = 0.5;
+  const input = createInput(wasm);
+  const cursor = { x: 0.5, y: 0.5 };
+  const touch = bindTouch(canvas, controls, wasm, input, cursor);
+  window.addEventListener('resize', touch.cancel);
   const normPos = (e) => {
     const rect = canvas.getBoundingClientRect();
     const nx = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 0.5;
@@ -429,79 +682,69 @@ export async function bootToy({
     return [nx, ny];
   };
 
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-
   const handleMove = (e) => {
+    if (e.pointerType === 'touch') return;
     const locked = document.pointerLockElement === canvas;
     if (locked) {
       wasm.on_pointer_move(0.5, 0.5, e.movementX || 0, e.movementY || 0);
     } else {
       const [nx, ny] = normPos(e);
-      const dx = pointerLock ? (nx - lastX) * FB_WIDTH : (e.movementX || 0);
-      const dy = pointerLock ? (ny - lastY) * FB_HEIGHT : (e.movementY || 0);
-      lastX = nx;
-      lastY = ny;
+      const dx = pointerLock ? (nx - cursor.x) * FB_WIDTH : (e.movementX || 0);
+      const dy = pointerLock ? (ny - cursor.y) * FB_HEIGHT : (e.movementY || 0);
+      cursor.x = nx;
+      cursor.y = ny;
       wasm.on_pointer_move(nx, ny, dx, dy);
     }
   };
   window.addEventListener('pointermove', handleMove);
-  const unlockOnce = () => audio.ensureUnlocked();
-  window.addEventListener('pointerdown', unlockOnce, { passive: true });
-  window.addEventListener('touchstart', unlockOnce, { passive: true });
-  window.addEventListener('wheel', unlockOnce, { passive: true });
 
   // Track mouse buttons via mousedown/mouseup because Pointer Events suppress
   // pointerdown/pointerup for chorded presses (e.g. LMB fire while holding RMB ADS).
-  const heldButtons = new Set();
   const pressButton = (btn, e) => {
+    if (e.sourceCapabilities?.firesTouchEvents) return;
     e.preventDefault();
     audio.ensureUnlocked();
     const wasLocked = document.pointerLockElement === canvas;
     if (pointerLock && !wasLocked && canvas.requestPointerLock) {
-      try { canvas.requestPointerLock(); } catch {}
+      try { canvas.requestPointerLock()?.catch(() => {}); } catch {}
     }
     const [nx, ny] = normPos(e);
-    lastX = nx;
-    lastY = ny;
-    if (!heldButtons.has(btn)) {
-      heldButtons.add(btn);
-      wasm.on_pointer_down(btn >>> 0, nx, ny);
-    }
-  };
-  const releaseButton = (btn) => {
-    if (heldButtons.delete(btn)) {
-      wasm.on_pointer_up(btn >>> 0);
-    }
+    cursor.x = nx;
+    cursor.y = ny;
+    input.button(btn, e.pointerType || 'mouse', true, nx, ny);
   };
 
   canvas.addEventListener('mousedown', (e) => pressButton(e.button, e));
-  window.addEventListener('mouseup', (e) => releaseButton(e.button));
-  // Keep touch / pen support via pointer events without duplicating mouse events.
+  window.addEventListener('mouseup', e => {
+    if (!e.sourceCapabilities?.firesTouchEvents) input.button(e.button, 'mouse', false);
+  });
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.pointerType !== 'mouse') pressButton(e.button, e);
+    if (e.pointerType === 'pen') pressButton(e.button, e);
   });
   window.addEventListener('pointerup', (e) => {
-    if (e.pointerType !== 'mouse') releaseButton(e.button);
+    if (e.pointerType === 'pen') input.button(e.button, 'pen', false);
   });
 
   window.addEventListener('keydown', (e) => {
-    audio.ensureUnlocked();
+    unlock();
     const code = KEY_MAP[e.code];
     if (code) {
       if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
-      wasm.on_key(code, 1);
+      input.key(code, e.code, true);
     }
   });
 
   window.addEventListener('keyup', (e) => {
     const code = KEY_MAP[e.code];
-    if (code) wasm.on_key(code, 0);
+    if (code) input.key(code, e.code, false);
   });
 
-  window.addEventListener('blur', () => {
-    for (let k = 1; k <= 9; k++) wasm.on_key(k, 0);
-    for (const btn of [...heldButtons]) releaseButton(btn);
-  });
+  const releaseAll = () => {
+    touch.cancel();
+    input.clear();
+  };
+  window.addEventListener('blur', releaseAll);
+  window.addEventListener('pagehide', releaseAll);
 
   let prev = performance.now();
   let acc = 0;
@@ -521,10 +764,15 @@ export async function bootToy({
       acc -= STEP;
       steps++;
     }
+    if (wasm.sync_music_time_ms && ytMusic) {
+      const ytMs = ytMusic.currentTimeMs();
+      if (ytMs !== null) wasm.sync_music_time_ms(ytMs);
+    }
     wasm.render();
     const fbPtr = wasm.fb_ptr();
     const bytes = new Uint8Array(wasm.memory.buffer, fbPtr, FB_WIDTH * FB_HEIGHT * 4);
     presenter.presentBytes(bytes);
+    touch.update();
 
     const hint = wasm.cursor_hint();
     if (document.pointerLockElement === canvas) {
@@ -540,6 +788,7 @@ export async function bootToy({
   }
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      releaseAll();
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;

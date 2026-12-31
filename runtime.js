@@ -1,5 +1,5 @@
 // Wasm toy runtime + sample-exact IMA-ADPCM (.hbank) WebAudio player.
-import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=bc3707bd';
+import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=788b3d35';
 
 const INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
 const STEP_TABLE = [

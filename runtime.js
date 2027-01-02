@@ -1,5 +1,5 @@
 // Wasm toy runtime + sample-exact IMA-ADPCM (.hbank) WebAudio player.
-import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=27fecff2';
+import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=c3ac45ea';
 
 const INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
 const STEP_TABLE = [
@@ -643,17 +643,17 @@ function bindTouch(canvas, controls, wasm, input, cursor) {
       if (hellMode && latched) latch(false);
       if (ads) {
         ads.firstChild.textContent = hellMode ? 'BLAST' : 'ADS';
-        ads.querySelector('span').textContent = hellMode ? '볼 폭발' : '정조준 전환';
+        ads.querySelector('span').textContent = hellMode ? 'CHEEK BLAST' : 'AIM';
       }
       if (breath) {
         breath.firstChild.textContent = hellMode ? 'DASH' : 'BREATH';
-        breath.querySelector('span').textContent = hellMode ? '슬라이드 · 슬램' : '숨 참기';
+        breath.querySelector('span').textContent = hellMode ? 'SLIDE / SLAM' : 'HOLD';
       }
     }
     const loading = !hellMode && wasm.debug_state(15) > 0;
     if (loading !== reloading) {
       reloading = loading;
-      reload.querySelector('span').textContent = loading ? '장전 중' : '장전 · 회수';
+      reload.querySelector('span').textContent = loading ? 'RELOADING' : 'RELOAD';
       // R clears the trigger in Wasm. A finger left on it cannot keep
       // the button latched or swallow a fresh press after reloading.
       if (loading) {
@@ -663,7 +663,7 @@ function bindTouch(canvas, controls, wasm, input, cursor) {
     const tired = !hellMode && breath.classList.contains('held') && !wasm.debug_state(16);
     if (tired !== recovering) {
       recovering = tired;
-      if (!hellMode) breath.querySelector('span').textContent = tired ? '숨 고르기' : '숨 참기';
+      if (!hellMode) breath.querySelector('span').textContent = tired ? 'RECOVERING' : 'HOLD';
     }
     const next = wasm.debug_state(30);
     const target = next === 2 ? wasm.debug_state(29) : -2;
@@ -673,7 +673,7 @@ function bindTouch(canvas, controls, wasm, input, cursor) {
     reload.classList.toggle('suggested', prompt === 1);
     interact.classList.toggle('suggested', prompt === 2);
     interact.querySelector('span').textContent =
-      target === -2 ? '벽 스위치' : target === -1 ? '새 용지' : `${target}m`;
+      target === -2 ? 'SWITCH' : target === -1 ? 'NEW TARGET' : `${target}m`;
   }
 
   return { cancel, update };
@@ -684,6 +684,7 @@ export async function bootToy({
   hbankUrl,
   streamLoops = null,
   pointerLock = false,
+  rawPresent = false,
   youtubeMusicId = null,
   youtubeVolume = 50,
 }) {
@@ -693,7 +694,7 @@ export async function bootToy({
   if (controls && navigator.maxTouchPoints > 0) {
     document.body.classList.add('touch-range');
   }
-  const presenter = createPresenter(canvas);
+  const presenter = createPresenter(canvas, { rawPresent });
   const ytMusic = youtubeMusicId ? new HiddenYouTubeLoop(youtubeMusicId, youtubeVolume) : null;
   const audio = new ToyAudio(ytMusic);
   // Try unlocking WebAudio immediately on page load so link-navigated pages

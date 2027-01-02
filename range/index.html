@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#07080d">
-  <title>햄스터 사격장</title>
+  <title>Hamster Range</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="../styles.css?v=27fecff2">
+  <link rel="stylesheet" href="../styles.css?v=c3ac45ea">
   <style>
     #jump { display: none; grid-area: jump; }
     .touch-range.hell-mode #jump { display: block; }
@@ -36,24 +36,25 @@
 </head>
 <body>
   <main id="view">
-    <canvas id="screen" width="320" height="240" tabindex="0" aria-label="햄스터 사격장"></canvas>
+    <canvas id="screen" width="320" height="240" tabindex="0" aria-label="Hamster Range"></canvas>
   </main>
-  <div id="controls" role="group" aria-label="사격장 터치 조작">
-    <div id="aim-pad">드래그로 조준</div>
-    <button type="button" id="jump" aria-keyshortcuts="Space">JUMP<span>점프</span></button>
-    <button type="button" id="ads" aria-pressed="false">ADS<span>정조준 전환</span></button>
-    <button type="button" id="breath" aria-keyshortcuts="Shift">BREATH<span>숨 참기</span></button>
-    <button type="button" id="reload" aria-keyshortcuts="R">RELOAD<span>장전 · 회수</span></button>
-    <button type="button" id="interact" aria-keyshortcuts="E">INTERACT<span>벽 스위치</span></button>
-    <button type="button" id="fire">FIRE<span>꾹 눌러 연사</span></button>
+  <div id="controls" role="group" aria-label="Range touch controls">
+    <div id="aim-pad">DRAG TO AIM</div>
+    <button type="button" id="jump" aria-keyshortcuts="Space">JUMP<span>DOUBLE JUMP</span></button>
+    <button type="button" id="ads" aria-pressed="false">ADS<span>AIM</span></button>
+    <button type="button" id="breath" aria-keyshortcuts="Shift">BREATH<span>HOLD</span></button>
+    <button type="button" id="reload" aria-keyshortcuts="R">RELOAD<span>RELOAD</span></button>
+    <button type="button" id="interact" aria-keyshortcuts="E">INTERACT<span>SWITCH</span></button>
+    <button type="button" id="fire">FIRE<span>HOLD TO FIRE</span></button>
   </div>
   <script type="module">
-    import { bootToy } from '../runtime.js?v=27fecff2';
+    import { bootToy } from '../runtime.js?v=c3ac45ea';
     bootToy({
-      wasmUrl: './range.wasm?v=27fecff2',
-      hbankUrl: './range.hbank?v=27fecff2',
-      streamLoops: { 26: './hell_bgm.m4a?v=27fecff2' },
+      wasmUrl: './range.wasm?v=c3ac45ea',
+      hbankUrl: './range.hbank?v=c3ac45ea',
+      streamLoops: { 26: './hell_bgm.m4a?v=c3ac45ea' },
       pointerLock: true,
+      rawPresent: true,
     });
   </script>
 </body>

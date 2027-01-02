@@ -121,13 +121,27 @@ function resolve(scene, hot, dst, state) {
   return state;
 }
 
-export function createPresenter(canvas) {
+export function createPresenter(canvas, { rawPresent = false } = {}) {
   canvas.width = FB_WIDTH;
   canvas.height = FB_HEIGHT;
   canvas.style.imageRendering = 'pixelated';
   const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
   const image = ctx.createImageData(FB_WIDTH, FB_HEIGHT);
   const dst = new Uint32Array(image.data.buffer, image.data.byteOffset, PIXELS);
+  if (rawPresent) {
+    // Engine already ran hamster-saucer-asm's depth-aware VI scene pass,
+    // composited crisp HUD on top, and applied 1/8·6/8·1/8 fx_vi_hud.
+    // Perform a pure 1:1 nearest blit with zero extra Bayer/scanlines/grain.
+    function presentBytes(xrgbBytes) {
+      for (let p = 0; p < PIXELS; p++) {
+        const i = p * 4;
+        dst[p] = 0xff000000 | xrgbBytes[i + 2] | (xrgbBytes[i + 1] << 8) | (xrgbBytes[i] << 16);
+      }
+      ctx.putImageData(image, 0, 0);
+    }
+    return { kind: '2d', resize() {}, presentBytes };
+  }
+
   const scene = new Int32Array(PIXELS);
   const hot = new Uint8ClampedArray(PIXELS + 4 * FB_WIDTH); // two black rows at each end
   let noise = 0x4c4f4f4d;

@@ -6,7 +6,33 @@
   <meta name="theme-color" content="#07080d">
   <title>햄스터 사격장</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="../styles.css?v=788b3d35">
+  <link rel="stylesheet" href="../styles.css?v=23270711">
+  <style>
+    #jump { display: none; grid-area: jump; }
+    .touch-range.hell-mode #jump { display: block; }
+    .touch-range.hell-mode #controls {
+      grid-template:
+        "jump   . interact" clamp(46px, 14dvh, 62px)
+        "ads    . reload"   clamp(46px, 14dvh, 62px)
+        "breath . fire"     clamp(60px, 20dvh, 84px)
+        / var(--rail) 1fr var(--rail);
+    }
+    @media (orientation: portrait) {
+      .touch-range.hell-mode #controls {
+        grid-template:
+          "jump   interact fire" 1fr
+          "ads    reload   fire" 1fr
+          "breath reload   fire" 1fr
+          / 1fr 1fr 1.05fr;
+      }
+    }
+    @media (max-aspect-ratio: 3/4) and (min-height: 500px) {
+      .touch-range.hell-mode #controls {
+        grid-template-rows: auto 1fr 1fr 1fr;
+        grid-template-areas: "pad pad pad" "jump interact fire" "ads reload fire" "breath reload fire";
+      }
+    }
+  </style>
 </head>
 <body>
   <main id="view">
@@ -14,6 +40,7 @@
   </main>
   <div id="controls" role="group" aria-label="사격장 터치 조작">
     <div id="aim-pad">드래그로 조준</div>
+    <button type="button" id="jump" aria-keyshortcuts="Space">JUMP<span>점프</span></button>
     <button type="button" id="ads" aria-pressed="false">ADS<span>정조준 전환</span></button>
     <button type="button" id="breath" aria-keyshortcuts="Shift">BREATH<span>숨 참기</span></button>
     <button type="button" id="reload" aria-keyshortcuts="R">RELOAD<span>장전 · 회수</span></button>
@@ -21,8 +48,8 @@
     <button type="button" id="fire">FIRE<span>꾹 눌러 연사</span></button>
   </div>
   <script type="module">
-    import { bootToy } from '../runtime.js?v=788b3d35';
-    bootToy({ wasmUrl: './range.wasm?v=788b3d35', hbankUrl: './range.hbank?v=788b3d35', pointerLock: true });
+    import { bootToy } from '../runtime.js?v=23270711';
+    bootToy({ wasmUrl: './range.wasm?v=23270711', hbankUrl: './range.hbank?v=23270711', pointerLock: true });
   </script>
 </body>
 </html>

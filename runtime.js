@@ -1,5 +1,5 @@
 // Wasm toy runtime + sample-exact IMA-ADPCM (.hbank) WebAudio player.
-import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=788b3d35';
+import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=23270711';
 
 const INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
 const STEP_TABLE = [
@@ -434,6 +434,7 @@ const TURN_GAIN = 1.6;
 
 function bindTouch(canvas, controls, wasm, input, cursor) {
   const fingers = new Map();
+  const jump = controls?.querySelector('#jump');
   const ads = controls?.querySelector('#ads');
   const fire = controls?.querySelector('#fire');
   const breath = controls?.querySelector('#breath');
@@ -441,6 +442,7 @@ function bindTouch(canvas, controls, wasm, input, cursor) {
   const interact = controls?.querySelector('#interact');
   let look = null;
   let latched = false;
+  let hellMode = false;
   let prompt = 0;
   let switchId = -2;
   let reloading = false;
@@ -454,14 +456,21 @@ function bindTouch(canvas, controls, wasm, input, cursor) {
 
   function press(button, id, down) {
     if (button === ads) {
+      if (hellMode) {
+        // In Breached/Hell mode RMB fires Cheek-Blast (momentary, not ADS toggle).
+        input.button(2, id, down);
+        button.classList.toggle('held', down || [...fingers.values()].some(f => f.button === button));
+        return;
+      }
       if (down) latch(!latched);
       return;
     }
-    // BREATH also pulls up the sights, so two thumbs can steady and fire
-    // without first toggling ADS. Releasing it preserves an explicit latch.
+    if (button === jump) input.key(KEY_MAP.Space, id, down);
+    // BREATH also pulls up the sights in RangeNormal so two thumbs can steady
+    // and fire. In Breached/Hell mode it maps cleanly to Shift (Dash / Slam).
     if (button === fire) input.button(0, id, down);
     if (button === breath) {
-      input.button(2, id, down);
+      if (!hellMode) input.button(2, id, down);
       input.key(KEY_MAP.ShiftLeft, id, down);
     }
     if (button === reload) input.key(KEY_MAP.KeyR, id, down);
@@ -536,7 +545,7 @@ function bindTouch(canvas, controls, wasm, input, cursor) {
     if (finger === look) look = null;
     if (finger.button) {
       press(finger.button, id, false);
-      if (!up && finger.button === ads) latch(false);
+      if (!up && finger.button === ads && !hellMode) latch(false);
     } else if (up && finger.tap && up.timeStamp - finger.start <= TAP_MS) {
       const rect = canvas.getBoundingClientRect();
       const x = (up.clientX - rect.left) / rect.width;
@@ -559,9 +568,25 @@ function bindTouch(canvas, controls, wasm, input, cursor) {
 
   function update() {
     if (!controls || !document.body.classList.contains('touch-range')) return;
-    // The range drops all inputs on a guard takedown, including latched ADS.
-    if ((latched || fingers.size) && wasm.debug_state(22)) cancel();
-    const loading = wasm.debug_state(15) > 0;
+    // The range drops touch inputs only once the guard tackle locks in
+    // (NOT during the live 1.0s guard takedown grace window on slot 33).
+    const inGrace = wasm.debug_state(33) > 0;
+    if ((latched || fingers.size) && wasm.debug_state(22) && !inGrace) cancel();
+    const nextHell = wasm.debug_state(31) >= 1;
+    if (nextHell !== hellMode) {
+      hellMode = nextHell;
+      document.body.classList.toggle('hell-mode', hellMode);
+      if (hellMode && latched) latch(false);
+      if (ads) {
+        ads.firstChild.textContent = hellMode ? 'BLAST' : 'ADS';
+        ads.querySelector('span').textContent = hellMode ? '볼 폭발' : '정조준 전환';
+      }
+      if (breath) {
+        breath.firstChild.textContent = hellMode ? 'DASH' : 'BREATH';
+        breath.querySelector('span').textContent = hellMode ? '슬라이드 · 슬램' : '숨 참기';
+      }
+    }
+    const loading = !hellMode && wasm.debug_state(15) > 0;
     if (loading !== reloading) {
       reloading = loading;
       reload.querySelector('span').textContent = loading ? '장전 중' : '장전 · 회수';
@@ -571,10 +596,10 @@ function bindTouch(canvas, controls, wasm, input, cursor) {
         for (const [id, finger] of fingers) if (finger.button === fire) finish(id);
       }
     }
-    const tired = breath.classList.contains('held') && !wasm.debug_state(16);
+    const tired = !hellMode && breath.classList.contains('held') && !wasm.debug_state(16);
     if (tired !== recovering) {
       recovering = tired;
-      breath.querySelector('span').textContent = tired ? '숨 고르기' : '숨 참기';
+      if (!hellMode) breath.querySelector('span').textContent = tired ? '숨 고르기' : '숨 참기';
     }
     const next = wasm.debug_state(30);
     const target = next === 2 ? wasm.debug_state(29) : -2;

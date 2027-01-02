@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#07080d">
   <title>햄스터 사격장</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="../styles.css?v=23270711">
+  <link rel="stylesheet" href="../styles.css?v=27fecff2">
   <style>
     #jump { display: none; grid-area: jump; }
     .touch-range.hell-mode #jump { display: block; }
@@ -48,8 +48,13 @@
     <button type="button" id="fire">FIRE<span>꾹 눌러 연사</span></button>
   </div>
   <script type="module">
-    import { bootToy } from '../runtime.js?v=23270711';
-    bootToy({ wasmUrl: './range.wasm?v=23270711', hbankUrl: './range.hbank?v=23270711', pointerLock: true });
+    import { bootToy } from '../runtime.js?v=27fecff2';
+    bootToy({
+      wasmUrl: './range.wasm?v=27fecff2',
+      hbankUrl: './range.hbank?v=27fecff2',
+      streamLoops: { 26: './hell_bgm.m4a?v=27fecff2' },
+      pointerLock: true,
+    });
   </script>
 </body>
 </html>

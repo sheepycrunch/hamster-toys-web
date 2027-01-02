@@ -1,5 +1,5 @@
 // Wasm toy runtime + sample-exact IMA-ADPCM (.hbank) WebAudio player.
-import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=23270711';
+import { createPresenter, FB_WIDTH, FB_HEIGHT } from './presenter.js?v=27fecff2';
 
 const INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
 const STEP_TABLE = [
@@ -196,8 +196,12 @@ class ToyAudio {
     this.ctx = null;
     this.master = null;
     this.buffers = new Map();
-    this.loops = new Map();        // id -> { src, gainNode }
-    this.pendingLoops = new Map(); // id -> { gain, pitch } before unlock or bank load
+    this.bankDecoded = false;
+    this.streamRaw = new Map();      // id -> ArrayBuffer for external streaming loops (e.g. hell_bgm.m4a)
+    this.streamDecoding = new Set(); // id currently decoding via decodeAudioData
+    this.loopBounds = new Map();     // id -> { start, end } AAC priming-trimmed loop bounds (sec)
+    this.loops = new Map();          // id -> { src, gainNode }
+    this.pendingLoops = new Map();   // id -> { gain, pitch } before unlock or decode
     this.activeSfx = new Set();
     this.pendingSfx = null;
     this.interacted = false;
@@ -210,14 +214,65 @@ class ToyAudio {
     if (this.unlocked) this._flushPending();
   }
 
+  loadStreamLoop(id, arrayBuffer) {
+    this.streamRaw.set(id, arrayBuffer);
+    this._decodeStreamLoops();
+  }
+
   _decodeBuffers() {
-    if (!this.ctx || !this.bankMap || this.buffers.size > 0) return;
+    if (!this.ctx || !this.bankMap || this.bankDecoded) return;
+    this.bankDecoded = true;
     for (const [id, entry] of this.bankMap.entries()) {
       const ab = this.ctx.createBuffer(entry.channels, entry.numSamples, entry.sampleRate);
       for (let c = 0; c < entry.channels; c++) {
         ab.copyToChannel(entry.pcm[c], c);
       }
       this.buffers.set(id, ab);
+    }
+  }
+
+  _computeLoopBounds(ab) {
+    // Trim any tiny AAC encoder priming/trailing silence so WebAudio loops cleanly on Beat 1.
+    const sr = ab.sampleRate;
+    const len = ab.length;
+    const scan = Math.min(len, Math.floor(sr * 0.25));
+    const ch0 = ab.getChannelData(0);
+    const ch1 = ab.numberOfChannels > 1 ? ab.getChannelData(1) : ch0;
+    const thr = 2e-4;
+    let startIdx = 0;
+    for (let i = 0; i < scan; i++) {
+      if (Math.abs(ch0[i]) > thr || Math.abs(ch1[i]) > thr) {
+        startIdx = i;
+        break;
+      }
+    }
+    let endIdx = len;
+    for (let i = len - 1; i >= Math.max(startIdx + 1, len - scan); i--) {
+      if (Math.abs(ch0[i]) > thr || Math.abs(ch1[i]) > thr) {
+        endIdx = i + 1;
+        break;
+      }
+    }
+    if (endIdx <= startIdx + sr * 0.1) return { start: 0, end: ab.duration };
+    return { start: startIdx / sr, end: endIdx / sr };
+  }
+
+  _decodeStreamLoops() {
+    if (!this.ctx) return;
+    for (const [id, raw] of [...this.streamRaw.entries()]) {
+      if (this.buffers.has(id) || this.streamDecoding.has(id)) continue;
+      this.streamDecoding.add(id);
+      const copy = raw.slice(0);
+      this.ctx.decodeAudioData(copy).then((ab) => {
+        this.streamDecoding.delete(id);
+        this.streamRaw.delete(id);
+        this.buffers.set(id, ab);
+        this.loopBounds.set(id, this._computeLoopBounds(ab));
+        if (this.unlocked) this._flushPending();
+      }).catch((err) => {
+        this.streamDecoding.delete(id);
+        console.error('Stream loop decode failed for id ' + id + ':', err);
+      });
     }
   }
 
@@ -257,11 +312,13 @@ class ToyAudio {
         if (this.ctx && this.ctx.state === 'running') {
           this.unlocked = true;
           this._decodeBuffers();
+          this._decodeStreamLoops();
           this._flushPending();
         }
       });
     }
     this._decodeBuffers();
+    this._decodeStreamLoops();
     if (this.ctx.state === 'running') {
       this.unlocked = true;
       this._flushPending();
@@ -269,6 +326,8 @@ class ToyAudio {
       this.ctx.resume().then(() => {
         if (this.ctx && this.ctx.state === 'running') {
           this.unlocked = true;
+          this._decodeBuffers();
+          this._decodeStreamLoops();
           this._flushPending();
         }
       }).catch(() => {});
@@ -314,12 +373,17 @@ class ToyAudio {
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
       src.loop = true;
+      const bounds = this.loopBounds.get(id);
+      if (bounds) {
+        src.loopStart = bounds.start;
+        src.loopEnd = bounds.end;
+      }
       src.playbackRate.value = Math.max(0.25, Math.min(3.0, pitch || 1.0));
       const g = this.ctx.createGain();
       g.gain.value = Math.max(0, Math.min(2.0, gain));
       src.connect(g);
       g.connect(this.master);
-      src.start();
+      src.start(0, bounds ? bounds.start : 0);
       state = { src, gainNode: g };
       this.loops.set(id, state);
     } else {
@@ -618,6 +682,7 @@ function bindTouch(canvas, controls, wasm, input, cursor) {
 export async function bootToy({
   wasmUrl,
   hbankUrl,
+  streamLoops = null,
   pointerLock = false,
   youtubeMusicId = null,
   youtubeVolume = 50,
@@ -652,8 +717,8 @@ export async function bootToy({
     }
   });
 
-  // Fetch Wasm and audio bank in parallel, but boot Wasm immediately without
-  // blocking first render on the audio download/decode.
+  // Fetch Wasm, audio bank, and optional streaming BGM loops in parallel,
+  // booting Wasm immediately without blocking first render on audio decode.
   const bankPromise = fetch(hbankUrl)
     .then((r) => {
       if (!r.ok) throw new Error('Audio bank load failed: ' + r.status);
@@ -664,6 +729,22 @@ export async function bootToy({
       audio.ensureUnlocked();
     })
     .catch((err) => console.error(err));
+
+  if (streamLoops) {
+    for (const [idKey, url] of Object.entries(streamLoops)) {
+      const id = Number(idKey);
+      fetch(url)
+        .then((r) => {
+          if (!r.ok) throw new Error('Stream loop load failed (' + id + '): ' + r.status);
+          return r.arrayBuffer();
+        })
+        .then((buf) => {
+          audio.loadStreamLoop(id, buf);
+          audio.ensureUnlocked();
+        })
+        .catch((err) => console.error(err));
+    }
+  }
 
   const wasmResp = await fetch(wasmUrl);
   if (!wasmResp.ok) throw new Error('Wasm load failed: ' + wasmResp.status);
